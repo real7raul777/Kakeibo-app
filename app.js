@@ -896,17 +896,29 @@ function showCreateBonusPeriod() {
     const periodId = year + '-' + season;
     if (periods.find(p => p.id === periodId)) { alert('この期はすでに存在します'); return false; }
 
-    periods.push({ id: periodId, year, season, amount });
-    DB.saveBonusPeriods(periods);
+    // 予算コピー元は直前の期ではなく、前年の同じ季節。
+    const prev = periods.find(p => Number(p.year) === year - 1 && p.season === season);
+    const allItems = DB.getBonusItems();
+    const carryoverCatIds = new Set(DB.getBonusCats().filter(c => c.name === '繰越').map(c => c.id));
+    const prevItems = doCopy && prev
+      ? allItems.filter(i => i.periodId === prev.id && !carryoverCatIds.has(i.categoryId))
+      : [];
 
-    if (doCopy && prev) {
-      const prevItems = DB.getBonusItems().filter(i => i.periodId === prev.id);
-      const allItems  = DB.getBonusItems();
-      prevItems.forEach(item => {
-        allItems.push({ id: genId('bitem'), periodId, categoryId: item.categoryId, name: item.name, budget: item.budget });
-      });
-      DB.saveBonusItems(allItems);
+    if (doCopy && !prevItems.length) {
+      const reason = prev
+        ? '前年同期にコピーできる通常予算がありません。'
+        : '前年同期のボーナス期がありません。';
+      if (!confirm(reason + '\n予算をコピーせずに作成しますか？')) return false;
     }
+
+    // 繰越・支出実績はコピーせず、予算項目だけを新しいIDで作成。
+    const copiedItems = prevItems.map(item => ({
+      id: genId('bitem'), periodId, categoryId: item.categoryId,
+      name: item.name, budget: item.budget, memo: item.memo || ''
+    }));
+
+    DB.saveBonusPeriods([...periods, { id: periodId, year, season, amount }]);
+    if (copiedItems.length) DB.saveBonusItems([...allItems, ...copiedItems]);
 
     state.bonusPeriodId = periodId;
     renderBonus();
