@@ -859,6 +859,7 @@ function selectBonusPeriod(id) {
 function showCreateBonusPeriod() {
   const periods = DB.getBonusPeriods();
   const y = new Date().getFullYear();
+  const copySources = sortedBonusPeriods().reverse();
   openModal('新しいボーナス期を作成', `
     <div class="form-group">
       <label class="form-label">年</label>
@@ -878,9 +879,16 @@ function showCreateBonusPeriod() {
     ${periods.length ? `
     <div class="form-group">
       <div class="check-group">
-        <input type="checkbox" id="f-copy" checked>
-        <label for="f-copy">前回同期（前年同期）の予算をコピーする</label>
+        <input type="checkbox" id="f-copy" checked onchange="document.getElementById('f-copy-source').disabled = !this.checked">
+        <label for="f-copy">既存の期の予算をコピーする</label>
       </div>
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="f-copy-source">コピー元の期</label>
+      <select class="form-input" id="f-copy-source">
+        <option value="">前年同期（自動選択）</option>
+        ${copySources.map(p => `<option value="${esc(String(p.id))}">${esc(bonusPeriodLabel(p))}</option>`).join('')}
+      </select>
     </div>` : ''}
     <div class="form-actions">
       <button class="btn btn-secondary" onclick="closeModal()">キャンセル</button>
@@ -896,17 +904,38 @@ function showCreateBonusPeriod() {
     const periodId = year + '-' + season;
     if (periods.find(p => p.id === periodId)) { alert('この期はすでに存在します'); return false; }
 
-    periods.push({ id: periodId, year, season, amount });
-    DB.saveBonusPeriods(periods);
-
-    if (doCopy && prev) {
-      const prevItems = DB.getBonusItems().filter(i => i.periodId === prev.id);
-      const allItems  = DB.getBonusItems();
-      prevItems.forEach(item => {
-        allItems.push({ id: genId('bitem'), periodId, categoryId: item.categoryId, name: item.name, budget: item.budget });
-      });
-      DB.saveBonusItems(allItems);
+    // 明示指定があればその期、未指定なら作成する期の前年同期を使用。
+    const sourceId = document.getElementById('f-copy-source')?.value || '';
+    const prev = doCopy
+      ? (sourceId
+          ? periods.find(p => String(p.id) === sourceId)
+          : periods.find(p => Number(p.year) === year - 1 && p.season === season))
+      : null;
+    if (doCopy && sourceId && !prev) {
+      alert('指定したコピー元の期が見つかりません。');
+      return false;
     }
+    const allItems = DB.getBonusItems();
+    const carryoverCatIds = new Set(DB.getBonusCats().filter(c => c.name === '繰越').map(c => c.id));
+    const prevItems = doCopy && prev
+      ? allItems.filter(i => i.periodId === prev.id && !carryoverCatIds.has(i.categoryId))
+      : [];
+
+    if (doCopy && !prevItems.length) {
+      const reason = prev
+        ? bonusPeriodLabel(prev) + 'にコピーできる通常予算がありません。'
+        : '前年同期のボーナス期がありません。';
+      if (!confirm(reason + '\n予算をコピーせずに作成しますか？')) return false;
+    }
+
+    // 繰越・支出実績はコピーせず、予算項目だけを新しいIDで作成。
+    const copiedItems = prevItems.map(item => ({
+      id: genId('bitem'), periodId, categoryId: item.categoryId,
+      name: item.name, budget: item.budget, memo: item.memo || ''
+    }));
+
+    DB.saveBonusPeriods([...periods, { id: periodId, year, season, amount }]);
+    if (copiedItems.length) DB.saveBonusItems([...allItems, ...copiedItems]);
 
     state.bonusPeriodId = periodId;
     renderBonus();
